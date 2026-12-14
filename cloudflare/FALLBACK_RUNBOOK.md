@@ -1,50 +1,61 @@
-# Phosters Fallback Architecture Guide ($5/mo Cloudflare Plan)
+# Phosters Cloudflare Deployment Guide ($0/mo Free Tier & $5/mo Scale Ceiling)
 
-Phosters currently runs on **Vercel + Supabase** (zero-AI build: manual Tests, Mock Exams, and Question Bank + Web Push).
-
-Keep this folder ready as a **zero-rewrite fallback** if you hit Vercel bandwidth/serverless limits or want to lock hosting to a flat **$5/month**.
+Phosters already includes a ready-to-deploy **Cloudflare Workers + Static Assets** target (`cloudflare/worker.ts` and `cloudflare/wrangler.jsonc`) that keeps **Supabase** untouched for database, authentication, and student records.
 
 ---
 
-## Monthly Cost Ceiling (Domain Excluded)
+## Monthly Cost (Domain Excluded)
 
-| Service | Fallback Choice | Monthly Cost |
+| Service | Choice | Monthly Cost |
 |---|---|---:|
-| App + Static Assets + Push API + Daily Cron | **Cloudflare Workers Paid** | **$5.00** |
+| Static PWA Assets (`dist/`) | **Cloudflare Workers Static Assets** (unlimited requests & bandwidth) | **$0.00** |
+| Push API (`/api/push/*`) + Daily Cron | **Cloudflare Workers Free** (100k req/day · 5 cron triggers · 3 MB limit; Phosters is ~209 KiB gzipped) | **$0.00** |
 | CDN / SSL / DDoS | **Cloudflare Free** | **$0.00** |
-| Database + Auth | **Supabase Free** (or Neon Free if Supabase egress/DB limit is hit) | **$0.00** |
-| Study Material Files (if ever needed beyond GitHub raw links) | **Cloudflare R2 (10 GB Free, $0 egress)** | **$0.00** |
-| AI API | **None required (removed)** | **$0.00** |
-| **Total** | | **$5.00 / mo** |
+| Database + Auth | **Supabase Free** | **$0.00** |
+| Study Files (if ever needed beyond YouTube/GitHub) | **Cloudflare R2 (10 GB Free, $0 egress)** | **$0.00** |
+| **Total Right Now** | *(Upgrade to Workers Paid only if `/api/*` exceeds 100k req/day or 10 ms CPU)* | **$0.00 / mo** *(ceiling $5.00 / mo)* |
 
 ---
 
-## How to Activate the Cloudflare Fallback (Later)
+## Option A: Deploy via Cloudflare Dashboard (GitHub Auto-Deploy, Recommended)
 
-1. **Build the Vite PWA bundle** (make sure `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `VITE_VAPID_PUBLIC_KEY` are set in your shell or `.env`):
+1. Push your latest repo changes to GitHub.
+2. Open **Cloudflare Dashboard → Workers & Pages → Create → Workers → Connect to Git** and choose your Phosters repository.
+3. Configure build & deploy settings:
+   - **Build command:** `npm run build`
+   - **Deploy command:** `npx wrangler deploy --config cloudflare/wrangler.jsonc`
+4. Add **Build Variables** (needed during `npm run build` so Vite embeds them):
+   - `VITE_SUPABASE_URL`
+   - `VITE_SUPABASE_ANON_KEY`
+   - `VITE_VAPID_PUBLIC_KEY` *(if Web Push is enabled)*
+5. Add **Worker Variables & Secrets** (under **Settings → Variables and Secrets** for `/api/push/*` & daily cron):
+   - `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`
+   - `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (e.g. `mailto:notifications@thephostersministries.com`)
+   - `CRON_SECRET`
+6. Click **Save and Deploy**. Cloudflare gives you a `https://phosters.<subdomain>.workers.dev` URL right away (and you can attach `thephostersministries.com` later under **Settings → Domains & Routes**).
+7. **Update Supabase Auth URLs:** In **Supabase Dashboard → Authentication → URL Configuration**, set **Site URL** to your new Cloudflare URL and add `<your-url>/login` and `<your-url>/reset-password` to **Redirect URLs**.
+
+---
+
+## Option B: Deploy via Terminal (Wrangler CLI)
+
+1. Build the Vite PWA bundle (with `VITE_*` variables present in `.env` or your shell):
    ```bash
    npm run build
    ```
-
-2. **Set Worker secrets once** (`npx wrangler secret put <NAME> --config cloudflare/wrangler.jsonc`):
-   - `SUPABASE_URL`
-   - `SUPABASE_ANON_KEY`
-   - `SUPABASE_SERVICE_ROLE_KEY` (required for unattended daily `0 16 * * *` inactivity push cron)
-   - `VAPID_PUBLIC_KEY`
-   - `VAPID_PRIVATE_KEY`
-   - `VAPID_SUBJECT` (e.g. `mailto:notifications@phosters.com`)
-   - `CRON_SECRET`
-
-3. **Deploy to Cloudflare Workers**:
+2. Log in and set Worker secrets once:
+   ```bash
+   npx wrangler login
+   npx wrangler secret put SUPABASE_URL --config cloudflare/wrangler.jsonc
+   npx wrangler secret put SUPABASE_ANON_KEY --config cloudflare/wrangler.jsonc
+   npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY --config cloudflare/wrangler.jsonc
+   npx wrangler secret put VAPID_PUBLIC_KEY --config cloudflare/wrangler.jsonc
+   npx wrangler secret put VAPID_PRIVATE_KEY --config cloudflare/wrangler.jsonc
+   npx wrangler secret put VAPID_SUBJECT --config cloudflare/wrangler.jsonc
+   npx wrangler secret put CRON_SECRET --config cloudflare/wrangler.jsonc
+   ```
+3. Deploy:
    ```bash
    npx wrangler deploy --config cloudflare/wrangler.jsonc
    ```
-
-4. **Point your custom domain** in Cloudflare Dashboard → Workers & Pages → `phosters` → **Settings → Domains & Routes**, and add your new production URL under **Supabase Dashboard → Authentication → URL Configuration → Redirect URLs**.
-
----
-
-## If You Also Hit Supabase Free Limits (500 MB DB / 5 GB Egress)
-
-1. **First line of defense ($0):** Keep lesson PDFs on GitHub (`raw.githubusercontent.com`) or Cloudflare R2 (10 GB free, $0 egress) instead of Supabase Storage, and encourage students to use the PWA **Offline Library** so repeated study sessions read from local IndexedDB instead of Supabase egress.
-2. **If you outgrow 500 MB DB:** Because Phosters only relies on standard Postgres + Auth (no Supabase Storage blobs), you can either prune old `test_attempts`/`push_notification_logs` rows or move the heavy read tables behind Cloudflare Workers + Hyperdrive/Neon within the same $5/mo ceiling.
+4. Update **Supabase Dashboard → Authentication → URL Configuration** with your live Workers URL (and custom domain when connected).
